@@ -60,6 +60,7 @@ from ._helpers import (
 )
 from ._passes.batch_as_strided import batch_as_strided, group_batch_as_strided
 from ._passes.debug.insert_debug_nan_asserts import pass_insert_debug_nan_asserts
+from ._passes.decompose_as_strided import pass_decompose_as_strided
 from ._passes.fuse_allreduce_calls import pass_fuse_collectives
 from ._passes.fuse_view_chains import pass_fuse_view_chains
 from ._passes.pattern_rewriter import pass_pattern_rewriter
@@ -141,6 +142,7 @@ def get_passes(stage: OptimizationPassPlacement):
             pass_fix_arange_device,
             pass_reinplace_inplaceable_ops,
             pass_mark_collective_input,
+            pass_decompose_as_strided,
             pass_mark_placement,
             pass_graph_print,
         ],
