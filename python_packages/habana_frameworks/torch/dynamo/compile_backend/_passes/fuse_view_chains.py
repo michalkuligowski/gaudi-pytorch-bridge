@@ -43,10 +43,31 @@ supported_view_ops = [
 ]
 
 
+def _get_leaf_view_metadata(leaf_node, is_dynamic):
+    """
+    Extract output shape, stride, and offset from a leaf view node.
+    For static graphs, uses propagated metadata; for dynamic, uses the meta 'val' tensor.
+    """
+    if not is_dynamic:
+        output_shape = leaf_node.meta["output_shapes"][0]
+        output_stride = leaf_node.meta["output_strides"][0]
+        output_offset = leaf_node.meta["output_offset"][0]
+        return output_shape, output_stride, output_offset
+
+    # Dynamic path: extract from the fake tensor in meta["val"]
+    val = leaf_node.meta.get("val")
+    if val is None or not isinstance(val, torch.Tensor):
+        return None, None, None
+    output_shape = list(val.shape)
+    output_stride = list(val.stride())
+    output_offset = val.storage_offset()
+    return output_shape, output_stride, output_offset
+
+
 def pass_fuse_view_chains(ctx: OptimizerContext) -> bool:
     """After graph's leaf view nodes are eagerized this pass is responsible for substituting
     single as_strided operation for chains of view nodes.
-    It doesn't support dynamic shapes"""
+    Supports both static and dynamic shapes (dynamic via meta tensor info)."""
 
     def able_to_convert_to_as_strided(node: torch.fx.Node) -> bool:
         if not is_view_node(node):
@@ -57,10 +78,6 @@ def pass_fuse_view_chains(ctx: OptimizerContext) -> bool:
             return names[0] in supported_view_ops
 
         return (names[1] if len(names) > 1 else None) != "dtype"
-
-    if ctx.is_dynamic:
-        logger.warn("Pass fuse view chains doesn't support dynamic graphs")
-        return False
 
     view_chains = {}
     for node in ctx.graph_module.graph.nodes:
@@ -95,13 +112,25 @@ def pass_fuse_view_chains(ctx: OptimizerContext) -> bool:
 
     for root, chain in view_chains.items():
         base_node = find_nonview_upstream_node(root)
-        if not base_node.meta.get("output_contiguous", [False])[0] or len(chain) <= 1:
-            continue
+
+        # For static graphs, check output_contiguous metadata
+        if not ctx.is_dynamic:
+            if not base_node.meta.get("output_contiguous", [False])[0] or len(chain) <= 1:
+                continue
+        else:
+            # For dynamic graphs, check contiguity via meta val tensor
+            base_val = base_node.meta.get("val")
+            if base_val is None or not isinstance(base_val, torch.Tensor):
+                continue
+            if not base_val.is_contiguous() or len(chain) <= 1:
+                continue
 
         leaf_node = chain[-1]
-        output_shape = leaf_node.meta["output_shapes"][0]
-        output_stride = leaf_node.meta["output_strides"][0]
-        output_offset = leaf_node.meta["output_offset"][0]
+        output_shape, output_stride, output_offset = _get_leaf_view_metadata(leaf_node, ctx.is_dynamic)
+        if output_shape is None:
+            logger.debug(f"Skipping view chain at {root}: could not extract metadata")
+            continue
+
         # Output of a fused node is contiguous while dynamo traces it as noncontiguous in case of views
         # bellow code is responsible for calculating & updating strides for the appropirate memory layout
         # after the strides of HPU clustered node outputs has been updated accordingly
