@@ -1240,9 +1240,13 @@ def post_process_partitions(
             reassign_copy__to_upstream_partition(graph_module, assignments, partitions_by_id) or partition_changed
         )
 
-    partition_changed = (
-        eagerize_partitions_with_only_view_ops(graph_module, assignments, partitions_by_id) or partition_changed
-    )
+    partition_changed = False
+    if not hpu_backend_config.keep_as_strided_in_cluster:
+        partition_changed = (
+            eagerize_partitions_with_only_view_ops(graph_module, assignments, partitions_by_id) or partition_changed
+        )
+    else:
+        logger.debug("Skipping eagerize_partitions_with_only_view_ops due to keep_as_strided_in_cluster=True")
 
     return partition_changed
 
@@ -1868,6 +1872,9 @@ def pass_eagerize_leaf_views(ctx: OptimizerContext) -> bool:
     these output nodes with view tensors. In such case, we will move these HPU view OPs
     into eager mode instead, while duplicating them in some cases to avoid too much
     fragmentation.
+
+    When keep_as_strided_in_cluster is enabled, as_strided nodes are excluded from
+    eagerization to reduce graph fragmentation.
     """
 
     if not ctx.stage == OptimizationPassPlacement.PRE_PARTITIONER:
@@ -1895,6 +1902,10 @@ def pass_eagerize_leaf_views(ctx: OptimizerContext) -> bool:
             for arg in args:
                 if arg.meta["placement"] == "hpu_cluster":
                     node_target = arg.target.__name__.split(".")[0]
+                    # When keep_as_strided_in_cluster is set, skip eagerizing as_strided nodes
+                    if hpu_backend_config.keep_as_strided_in_cluster and node_target == "as_strided":
+                        logger.debug(f"Keeping {arg} in hpu_cluster due to keep_as_strided_in_cluster=True")
+                        continue
                     if is_view_node(arg):  # noqa SIM114
                         arg.meta["pass_meta_color"] = "red"
                     # getitem is special-cased here since it may have view args and break the view ops chain
