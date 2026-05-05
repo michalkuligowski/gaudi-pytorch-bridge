@@ -1225,6 +1225,60 @@ def post_process_partitions(
 
         return partition_changed
 
+    def reassign_as_strided_to_upstream_partition(
+        graph_module,
+        assignments: dict[torch.fx.Node, int],
+        partitions_by_id: dict[int, Partition],
+    ):
+        """
+        Merge as_strided (and other view) nodes into their upstream compute
+        partition when they sit in a separate view-only partition. This avoids
+        view-only partitions being eagerized and fragmenting the graph.
+        """
+        changed = False
+        for node in graph_module.graph.nodes:
+            if not is_view_node(node):
+                continue
+            if node not in assignments:
+                continue
+
+            current_part_id = assignments[node]
+            current_part = partitions_by_id.get(current_part_id)
+            if current_part is None:
+                continue
+
+            # Only act on view-only partitions
+            if not all(is_view_node(n) for n in current_part.nodes):
+                continue
+
+            # Find an upstream input that is in a different partition with compute ops
+            for arg in node.args:
+                if not isinstance(arg, torch.fx.Node):
+                    continue
+                if arg not in assignments:
+                    continue
+                upstream_part_id = assignments[arg]
+                if upstream_part_id == current_part_id:
+                    continue
+                upstream_part = partitions_by_id.get(upstream_part_id)
+                if upstream_part is None:
+                    continue
+                # Only merge into partitions that have at least one non-view op
+                if all(is_view_node(n) for n in upstream_part.nodes):
+                    continue
+                # Merge this node into the upstream partition
+                current_part.remove_node(node)
+                upstream_part.add_node(node)
+                assignments[node] = upstream_part_id
+                changed = True
+                logger.debug(
+                    f"Reassigned as_strided node {node} from partition {current_part_id} "
+                    f"to upstream partition {upstream_part_id}"
+                )
+                break
+
+        return changed
+
     assignments: dict[torch.fx.Node, int] = {}  # mapping from node to partition_id
     partitions_by_id: dict[int, Partition] = {}  # mapping from partition_id to partition
     for partition in current_partitions + current_partitions_non_mergeable:
@@ -1239,6 +1293,11 @@ def post_process_partitions(
         partition_changed = (
             reassign_copy__to_upstream_partition(graph_module, assignments, partitions_by_id) or partition_changed
         )
+
+    # Try to merge view-only partitions into upstream compute partitions before eagerizing them
+    partition_changed = (
+        reassign_as_strided_to_upstream_partition(graph_module, assignments, partitions_by_id) or partition_changed
+    )
 
     partition_changed = (
         eagerize_partitions_with_only_view_ops(graph_module, assignments, partitions_by_id) or partition_changed
