@@ -1503,8 +1503,13 @@ def pass_mark_placement(ctx: OptimizerContext) -> bool:
             placement = "eager"
             logger.debug(f"Node {node}: eager placement as node is a host call function")
         elif node.op == "call_function" and fallback_dynamic_to_eager and dynamic_call_function:
-            placement = "eager"
-            logger.debug(f"Node {node}: eager placement as dynamic node requires fallback to eager")
+            # When exempt_views_from_dynamic_fallback is enabled, keep dynamic view ops in the cluster
+            if hpu_backend_config.exempt_views_from_dynamic_fallback and is_view_node(node):
+                placement = None  # let it fall through to the hpu/cpu device check below
+                logger.debug(f"Node {node}: exempted from dynamic fallback as view op")
+            else:
+                placement = "eager"
+                logger.debug(f"Node {node}: eager placement as dynamic node requires fallback to eager")
         elif node.op == "call_function" and is_eager_fallback_required(node, is_dynamic=dynamic_call_function):
             placement = "eager"
             logger.debug(f"Node {node}: eager placement as node require fallback to eager")

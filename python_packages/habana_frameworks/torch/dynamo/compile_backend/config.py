@@ -85,6 +85,9 @@ enable_flex_attention_causal_mask_optimization = _get_bool_from_env(
 fallback_dynamic_to_eager = _get_bool_from_env("PT_HPU_FALLBACK_DYNAMIC_TO_EAGER", "0")
 # insert debug NaN checks for compiled graphs
 enable_compile_debug_nan_checks = _get_bool_from_env("PT_HPU_COMPILE_DEBUG_NAN_ASSERTS", "0")
+# when set to 1, exempt view ops (as_strided, slice, etc.) from dynamic-to-eager fallback.
+# This prevents dynamic view ops from fragmenting the compiled graph.
+exempt_views_from_dynamic_fallback = _get_bool_from_env("PT_HPU_EXEMPT_VIEWS_FROM_DYNAMIC_FALLBACK", "0")
 
 # adds patch, save_config, etc
 install_config_module(sys.modules[__name__])
